@@ -4,7 +4,7 @@ Projet de machine learning réalisé en groupe de trois.
 
 **Question étudiée :** le machine learning prévoit-il mieux la volatilité quotidienne des cryptomonnaies qu'un modèle économétrique simple, et aide-t-il à mieux contrôler le risque d'un investisseur, en particulier les jours de krach ?
 
-**État du projet :** la préparation des données est faite. Les modèles restent à construire.
+**État du projet :** les données et la base commune sont prêtes, avec deux modèles de référence (naïf et HAR). Les modèles de machine learning restent à construire.
 
 ## Contenu du dépôt
 
@@ -13,6 +13,9 @@ Projet de machine learning réalisé en groupe de trois.
 | `telecharger_binance.py` | Télécharge les données brutes de Binance |
 | `01_exploration.ipynb` | Vérifie les données, calcule la volatilité et crée la table finale |
 | `rv_daily.csv` | Table finale : une ligne par jour et par crypto |
+| `evaluation.py` | Entrées, découpage et mesures d'erreur, communs à tout le groupe |
+| `02_references.ipynb` | Construit la base commune et mesure les modèles naïf et HAR |
+| `previsions_references.csv` | Prévisions des modèles naïf et HAR, de 2023 à novembre 2026 |
 
 Les données brutes (`data/`) ne sont pas dans le dépôt, car elles sont trop lourdes. On les recrée avec les étapes 1 et 2.
 
@@ -28,7 +31,7 @@ Les données brutes (`data/`) ne sont pas dans le dépôt, car elles sont trop l
 ### Étape 0. Installer les bibliothèques
 
 ```powershell
-py -m pip install pandas numpy matplotlib ipykernel
+py -m pip install pandas numpy matplotlib ipykernel scikit-learn
 ```
 
 ### Étape 1. Télécharger
@@ -121,6 +124,85 @@ La volatilité dépend de son passé, le rendement presque pas :
 
 C'est ce qui justifie de prévoir la volatilité plutôt que le prix.
 
+## La base commune
+
+Avant de comparer des modèles, il faut qu'ils partent des mêmes données et soient notés de la même façon. C'est le rôle de `evaluation.py`. Le notebook `02_references.ipynb` montre les calculs pas à pas.
+
+### Ce qu'on donne aux modèles
+
+Chaque soir, on connaît la volatilité du jour, sa moyenne sur 7 jours et sa moyenne sur 30 jours. Ce sont les trois entrées. La cible, ce qu'on cherche à prévoir, est la volatilité du lendemain.
+
+Tout est en logarithme, pour que les jours de krach n'écrasent pas les autres. Une volatilité de 3 % devient $\ln(0{,}03) \approx -3{,}51$.
+
+Les 29 premiers jours de chaque crypto n'ont pas de moyenne sur 30 jours, et le dernier n'a pas de lendemain. On retire ces lignes : il en reste 13 717 sur 13 867.
+
+### Le découpage
+
+| Période | Rôle | Lignes |
+|---|---|---|
+| 2019-2022 | Entraînement : le modèle apprend | 6 567 |
+| 2023 | Validation : on choisit les réglages | 1 825 |
+| Janvier 2024 à novembre 2026 | Test : la note finale | 5 325 |
+
+On coupe selon la date prévue. Le 31 décembre 2022 sert à prévoir le 1er janvier 2023, donc cette ligne va dans la validation.
+
+Aucune erreur n'a encore été calculée sur la période de test. On le fera une seule fois, à la fin.
+
+### Les mesures d'erreur
+
+- L'erreur quadratique (MSE) est l'écart au carré entre la prévision et la réalité, en logarithme.
+- QLIKE compare les variances et pénalise davantage une volatilité sous-estimée. Une variance prévue 4 fois trop petite coûte 1,61, contre 0,64 si elle est 4 fois trop grande.
+- Le gain sur HAR dit de combien un modèle fait mieux que HAR, en %.
+- Le test de Diebold-Mariano aide à savoir si l'écart entre deux modèles peut venir du hasard. Notre version suppose que les écarts d'un jour à l'autre ne sont pas corrélés.
+
+### Les deux modèles de référence
+
+Le modèle naïf dit que demain sera comme aujourd'hui. Il n'apprend rien.
+
+HAR est une régression linéaire sur les trois entrées, entraînée séparément pour chaque crypto :
+
+$$
+\hat y_{t+1} = \beta_0 + \beta_d\, y_t + \beta_w\, y_t^{(w)} + \beta_m\, y_t^{(m)}
+$$
+
+où $y_t$ est le logarithme de la volatilité du jour $t$, et $y_t^{(w)}$, $y_t^{(m)}$ ses moyennes sur 7 et 30 jours.
+
+Erreurs sur 2023 :
+
+| Crypto | MSE naïf | MSE HAR | QLIKE naïf | QLIKE HAR |
+|---|---|---|---|---|
+| BTC | 0,234 | 0,171 | 0,822 | 0,601 |
+| ETH | 0,185 | 0,139 | 0,602 | 0,434 |
+| SOL | 0,136 | 0,112 | 0,452 | 0,337 |
+| BNB | 0,167 | 0,130 | 0,528 | 0,358 |
+| XRP | 0,240 | 0,181 | 1,326 | 1,018 |
+| Moyenne | 0,192 | 0,146 | 0,746 | 0,550 |
+
+HAR se trompe moins que le modèle naïf sur les 5 cryptos, d'environ 25 % en moyenne. Pour XRP, l'écart en QLIKE n'est pas significatif (p = 0,077). Le 13 juillet 2023, sa volatilité a atteint 25,7 % alors que HAR prévoyait 2,0 %, et ce jour pèse très lourd dans le score.
+
+HAR est donc le modèle à battre.
+
+### Utiliser la base dans un notebook
+
+```python
+from evaluation import ENTREES, preparer_donnees, decouper, erreur_quadratique, qlike
+
+train, validation, test = decouper(preparer_donnees())
+
+# exemple avec le modèle naïf : la prévision est la valeur du jour
+prevision = validation["y_jour"]
+print(erreur_quadratique(validation["cible"], prevision).mean())   # 0.192
+print(qlike(validation["cible"], prevision).mean())                # 0.746
+```
+
+Les colonnes d'entrée sont dans `ENTREES`, la cible dans `cible`.
+
+### Enregistrer ses prévisions
+
+Chaque modèle enregistre un fichier CSV avec les colonnes `jour`, `crypto`, `modele` et `prevision`, comme `previsions_references.csv`. `jour` est la date prévue.
+
+Attention à l'unité : `prevision` est en logarithme, alors que `rv` dans `rv_daily.csv` est la vraie volatilité. Pour passer de l'un à l'autre, on utilise `np.exp(prevision)`.
+
 ## Limites des données
 
 - Elles viennent d'une seule plateforme, Binance.
@@ -130,7 +212,6 @@ C'est ce qui justifie de prévoir la volatilité plutôt que le prix.
 
 ## Suite prévue
 
-1. Créer les entrées des modèles et couper les données dans l'ordre du temps.
-2. Mesurer deux références : « demain = aujourd'hui », et HAR, une régression sur la volatilité du jour, de la semaine et du mois.
-3. Comparer avec des modèles de machine learning.
-4. Étudier la quantité de données, les jours extrêmes et le contrôle du risque.
+- Partie A : voir si Lasso et LightGBM font mieux que HAR.
+- Partie B : mesurer l'effet de la quantité de données et de la méthode de validation, avec HAR, LightGBM et un LSTM.
+- Partie C : chercher quel modèle protège le mieux un investisseur, surtout les jours de krach.
